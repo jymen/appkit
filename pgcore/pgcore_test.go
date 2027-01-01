@@ -18,6 +18,15 @@ func TestQuoteIdentAndLiteral(t *testing.T) {
 	}
 }
 
+func TestDropSchemaRefusesSystemAndHostileNames(t *testing.T) {
+	db := &DB{} // refused before any query, so no pool is needed
+	for _, name := range []string{"public", "PUBLIC", "information_schema", "pg_catalog", "pg_toast", `x"; --`, strings.Repeat("a", 64)} {
+		if err := db.DropSchema(context.Background(), name); err == nil {
+			t.Errorf("DropSchema(%q) accepted", name)
+		}
+	}
+}
+
 func TestValidSchemaName(t *testing.T) {
 	for _, ok := range []string{"user@example.com", "first.last+tag@x-y.org", "a_b"} {
 		if err := ValidSchemaName(ok); err != nil {

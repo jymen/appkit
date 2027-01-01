@@ -145,15 +145,23 @@ func TestTheTrackingTableIsAbcgodbs(t *testing.T) {
 	}
 }
 
-func TestNamesAreQuoted(t *testing.T) {
+func TestFileNamesAreQuotedAndUnsafeSchemasRefused(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"001_it's.sql": "SELECT 1;"})
-	db := newFakeDB(`we"ird`)
+	db := newFakeDB("a@example.com")
 	if _, err := Run(db, dir, nil); err != nil {
 		t.Fatal(err)
 	}
 	last := db.execs[len(db.execs)-1]
-	if !strings.Contains(last, `"we""ird".db_upgrades`) || !strings.Contains(last, `'001_it''s.sql'`) {
+	if !strings.Contains(last, `"a@example.com".db_upgrades`) || !strings.Contains(last, `'001_it''s.sql'`) {
 		t.Fatalf("not quoted: %s", last)
+	}
+	for _, bad := range []string{"", `we"ird`, "x'y", "a;b", "a\\b", "a\nb", strings.Repeat("s", 64)} {
+		if _, err := Run(newFakeDB(bad), dir, nil); err == nil {
+			t.Errorf("Run accepted schema %q", bad)
+		}
+		if _, err := Pending(newFakeDB(bad), dir); err == nil {
+			t.Errorf("Pending accepted schema %q", bad)
+		}
 	}
 }
 

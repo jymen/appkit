@@ -62,6 +62,9 @@ res, err := migrate.Run(db.Migrations(ctx, "public"), "migrations", logger)
   must read the same.
 - Run stops at the first failing file. The files before it stay applied and
   recorded; fix the file and run again.
+- The schema name is pasted into the files as is, so `Run` and `Pending`
+  refuse a name holding a quote, a backslash, `;`, a control character, or
+  more than 63 bytes.
 - Write files that can run twice (`IF NOT EXISTS`): a crash between applying
   a file and recording it will run it again.
 
@@ -93,7 +96,8 @@ ok, err := db.SchemaExists(ctx, "alice@example.com")
 ok, err  = db.TableExists(ctx, "alice@example.com", "things")
 n, err  := db.TableCount(ctx, "alice@example.com")
 all, err := db.Schemas(ctx)                 // without pg_* and information_schema
-err = db.DropSchema(ctx, "alice@example.com") // CASCADE; a missing one is fine
+err = db.DropSchema(ctx, "alice@example.com") // CASCADE; a missing one is fine;
+                                              // public, information_schema, pg_* refused
 
 err = db.InTx(ctx, func(tx pgx.Tx) error { /* commit on nil, roll back otherwise */ })
 ```
@@ -155,14 +159,22 @@ so the hash never leaves the database.
 
 ```go
 pw := auth.Passwords{Pool: db.Pool, Table: "public.users", EmailColumn: "email", PasswordColumn: "password"}
-err := pw.Set(ctx, "alice@example.com", plain)      // crypt($2, gen_salt('bf'))
+err := pw.Set(ctx, "alice@example.com", plain)      // crypt($2, gen_salt('bf', 12))
 ok, err := pw.Check(ctx, "alice@example.com", plain) // false for an unknown user too
 ```
+
+- `Set` uses bcrypt cost 12 (`auth.DefaultCost`; set `Cost` for another, 10
+  at least). pgcrypto's own default, 6, is too cheap. Hashes made at any
+  cost still check.
+- `Check` always runs one bcrypt computation, against a dummy hash when the
+  user is unknown, so neither the answer nor its timing tells which
+  addresses have accounts.
 
 ### Tokens: one-shot links
 
 For password-reset and signup-confirmation mails. A token is 32 random
-bytes in hex, stored with an expiry, and usable once.
+bytes in hex, usable once before its expiry. The table stores only its
+SHA-256, so a leaked backup holds no working link.
 
 ```go
 resets := auth.Tokens{Pool: db.Pool, Table: "public.password_reset_tokens", TTL: time.Hour}
@@ -206,7 +218,10 @@ unlock := perAccount.Lock("alice@example.com")
 defer unlock()
 
 // Every process using the same database:
-unlock := locks.Advisory(ctx, db.Pool, &perAccount, "billing:alice@example.com", logger)
+unlock, err := locks.Advisory(ctx, db.Pool, &perAccount, "billing:alice@example.com", logger)
+if err != nil {
+    return err // not locked: do not go on
+}
 defer unlock()
 
 // Every process sharing a directory (Unix):
@@ -217,10 +232,14 @@ defer unlock()
 - `Advisory` takes the in-process mutex first, so waiting goroutines do not
   each hold a pooled connection, then
   `pg_advisory_lock(hashtextextended(key, 0))` on one connection until
-  unlock. If the database cannot be reached, it logs and carries on under
-  the mutex alone: the writes inside would fail the same way. Two programs
-  serialize on the same key only if they spell it identically.
-- `File` takes an exclusive `flock` on `dir/.<key>.lock`. The lock file is
+  unlock. If the lock cannot be taken it returns the error, with the mutex
+  released. `AdvisoryOrLocal` instead logs and carries on under the mutex
+  alone: use it only when everything inside writes to that same database,
+  so it would fail the same way. Two programs serialize on the same key only
+  if they spell it identically.
+- `File` takes an exclusive `flock` on `dir/.<key>.lock`, refusing a key
+  that is empty, `.`, `..`, or holds `/` or NUL, and never following a
+  symbolic link. The lock file is
   never deleted, since deleting a file another process is holding or
   waiting on would let both of them in. Keep it outside anything the locked
   work may delete.

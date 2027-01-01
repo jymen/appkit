@@ -2,6 +2,7 @@ package locks
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -16,23 +17,21 @@ type Logger interface {
 // not each hold a pooled connection while they wait), then a session advisory
 // lock on hashtextextended(key, 0), held on one connection until unlock runs.
 //
-// If the advisory lock cannot be taken (the database is unreachable), the
-// section still runs under the mutex alone and the failure is logged: the
-// writes inside would fail the same way. A failed unlock closes the
-// connection, which is what releases a session lock.
-func Advisory(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string, log Logger) (unlock func()) {
+// If the advisory lock cannot be taken, Advisory releases the mutex and
+// returns the error: the caller is not protected and must not go on as if it
+// were. A failed unlock closes the connection, which is what releases a
+// session lock.
+func Advisory(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string, log Logger) (unlock func(), err error) {
 	release := local.Lock(key)
 	conn, err := pool.Acquire(ctx)
-	if err == nil {
-		if _, err = conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", key); err != nil {
-			conn.Release()
-		}
-	}
 	if err != nil {
-		if log != nil {
-			log.Errorf("advisory lock %q not taken, in-process lock only: %v", key, err)
-		}
-		return release
+		release()
+		return nil, fmt.Errorf("locks: advisory lock %q: %w", key, err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", key); err != nil {
+		conn.Release()
+		release()
+		return nil, fmt.Errorf("locks: advisory lock %q: %w", key, err)
 	}
 	return func() {
 		if _, err := conn.Exec(ctx, "SELECT pg_advisory_unlock(hashtextextended($1, 0))", key); err != nil {
@@ -43,5 +42,20 @@ func Advisory(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string,
 		}
 		conn.Release()
 		release()
+	}, nil
+}
+
+// AdvisoryOrLocal is Advisory for work that may go on under this process's
+// mutex alone when the database cannot be reached, because everything inside
+// writes to that same database and would fail the same way (abcgodb's billing
+// lock). The failure is logged. Use Advisory unless that holds.
+func AdvisoryOrLocal(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string, log Logger) (unlock func()) {
+	unlock, err := Advisory(ctx, pool, local, key, log)
+	if err == nil {
+		return unlock
 	}
+	if log != nil {
+		log.Errorf("%v; in-process lock only", err)
+	}
+	return local.Lock(key)
 }

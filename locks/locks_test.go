@@ -2,6 +2,7 @@ package locks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +72,10 @@ func TestAdvisoryExcludesAnotherConnection(t *testing.T) {
 	defer pool.Close()
 	var k Keyed
 	key := "billing:locks-test@example.com"
-	unlock := Advisory(ctx, pool, &k, key, nil)
+	unlock, err := Advisory(ctx, pool, &k, key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	other, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -96,13 +100,13 @@ type recorder struct {
 	lines []string
 }
 
-func (r *recorder) Errorf(format string, _ ...any) {
+func (r *recorder) Errorf(format string, args ...any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.lines = append(r.lines, format)
+	r.lines = append(r.lines, fmt.Sprintf(format, args...))
 }
 
-func TestAdvisoryFallsBackToTheMutexWhenTheDatabaseIsDown(t *testing.T) {
+func TestAdvisoryFailsClosedAndOrLocalFallsBack(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, "postgres://nobody@127.0.0.1:1/none?connect_timeout=1")
@@ -111,10 +115,29 @@ func TestAdvisoryFallsBackToTheMutexWhenTheDatabaseIsDown(t *testing.T) {
 	}
 	defer pool.Close()
 	var k Keyed
+	if unlock, err := Advisory(ctx, pool, &k, "billing:x", nil); err == nil || unlock != nil {
+		t.Fatal("Advisory went on without the lock")
+	}
+	// The mutex was released on failure.
+	k.Lock("billing:x")()
 	log := &recorder{}
-	unlock := Advisory(ctx, pool, &k, "billing:x", log)
+	unlock := AdvisoryOrLocal(ctx, pool, &k, "billing:x", log)
 	if len(log.lines) != 1 || !strings.Contains(log.lines[0], "in-process lock only") {
 		t.Fatalf("logged %v", log.lines)
 	}
 	unlock()
+}
+
+func TestFileLockRefusesKeysThatLeaveTheDirectory(t *testing.T) {
+	var k Keyed
+	for _, key := range []string{"", ".", "..", "../x", "a/b", "a\x00b"} {
+		if _, err := File(t.TempDir(), &k, key); err == nil {
+			t.Errorf("key %q accepted", key)
+		}
+	}
+	dir := t.TempDir()
+	os.Symlink(filepath.Join(t.TempDir(), "target"), filepath.Join(dir, ".linked.lock"))
+	if _, err := File(dir, &k, "linked"); err == nil {
+		t.Fatal("followed a symbolic link")
+	}
 }

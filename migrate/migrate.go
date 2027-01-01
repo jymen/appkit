@@ -59,6 +59,9 @@ type Result struct {
 // the first failure: the files before it stay applied and recorded.
 func Run(db DB, dir string, log Logger) (Result, error) {
 	var result Result
+	if err := checkSchema(db.Schema()); err != nil {
+		return result, err
+	}
 	if err := ensureTrackingTable(db); err != nil {
 		return result, err
 	}
@@ -97,6 +100,9 @@ func Run(db DB, dir string, log Logger) (Result, error) {
 // applied, without applying or recording anything. A schema with no
 // db_upgrades table reads as having applied nothing.
 func Pending(db DB, dir string) ([]string, error) {
+	if err := checkSchema(db.Schema()); err != nil {
+		return nil, err
+	}
 	files, err := sqlFiles(dir)
 	if err != nil {
 		return nil, err
@@ -109,6 +115,23 @@ func Pending(db DB, dir string) ([]string, error) {
 		}
 	}
 	return pending, nil
+}
+
+// checkSchema refuses a schema name that %SCHEMA% could not hold safely:
+// %SCHEMA% is replaced as is, inside the files' own quotes, so a quote,
+// a backslash, NUL or a control character could end the identifier early.
+// 63 bytes is Postgres's limit; a longer name would be truncated into
+// another schema's.
+func checkSchema(schema string) error {
+	if schema == "" || len(schema) > 63 {
+		return fmt.Errorf("migrate: schema name %q is empty or longer than 63 bytes", schema)
+	}
+	for _, r := range schema {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\'' || r == '\\' || r == ';' {
+			return fmt.Errorf("migrate: schema name %q contains %q", schema, r)
+		}
+	}
+	return nil
 }
 
 func sqlFiles(dir string) ([]string, error) {

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -30,6 +31,12 @@ var ErrInvalidToken = errors.New("invalid or expired token")
 
 // Tokens keeps one kind of one-shot link in its own table, with
 // abcgodb's columns: token (primary key), email, expires_at, used_at.
+//
+// The token column holds the SHA-256 of the token, in hex, never the token
+// itself: someone who reads the table (a backup, a replica) cannot use the
+// links in it. The link carries the token; Consume hashes what it is given.
+// (abcgodb stores the token itself; its links are short-lived, so switching
+// to appkit only invalidates the links already mailed.)
 type Tokens struct {
 	Pool  *pgxpool.Pool
 	Table string        // schema-qualified, e.g. "public.password_reset_tokens"
@@ -58,7 +65,7 @@ func (t Tokens) Issue(ctx context.Context, email string) (string, error) {
 		return "", err
 	}
 	_, err = t.Pool.Exec(ctx, `INSERT INTO `+t.table()+` (token, email, expires_at) VALUES ($1, $2, $3)`,
-		token, email, time.Now().UTC().Add(t.TTL))
+		hashToken(token), email, time.Now().UTC().Add(t.TTL))
 	if err != nil {
 		return "", fmt.Errorf("auth: issue token: %w", err)
 	}
@@ -69,7 +76,7 @@ func (t Tokens) Issue(ctx context.Context, email string) (string, error) {
 // otherwise. A token works once.
 func (t Tokens) Consume(ctx context.Context, token string) (string, error) {
 	var email string
-	err := t.Pool.QueryRow(ctx, t.consumeSQL(), token).Scan(&email)
+	err := t.Pool.QueryRow(ctx, t.consumeSQL(), hashToken(token)).Scan(&email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrInvalidToken
 	}
@@ -82,7 +89,7 @@ func (t Tokens) Consume(ctx context.Context, token string) (string, error) {
 func (t Tokens) ConsumeThen(ctx context.Context, token string, then func(tx pgx.Tx, email string) error) (string, error) {
 	var email string
 	err := (&pgcore.DB{Pool: t.Pool}).InTx(ctx, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, t.consumeSQL(), token).Scan(&email); err != nil {
+		if err := tx.QueryRow(ctx, t.consumeSQL(), hashToken(token)).Scan(&email); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrInvalidToken
 			}
@@ -110,6 +117,13 @@ func (t Tokens) Issued(ctx context.Context, email string) (count int, last time.
 		return count, time.Time{}, err
 	}
 	return count, lastExpiry.Add(-t.TTL), nil
+}
+
+// hashToken is what the table stores for a token. 32 random bytes need no
+// salt and no slow hash.
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // quoteQualified quotes "schema.table" as "schema"."table".

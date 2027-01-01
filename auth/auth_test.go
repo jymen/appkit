@@ -95,6 +95,24 @@ func TestTokensAndPasswordsOnPostgres(t *testing.T) {
 	if ok, err := pw.Check(ctx, "nobody@example.com", "secret"); ok || err != nil {
 		t.Fatalf("unknown user: %v %v", ok, err)
 	}
+	var stored string
+	pool.QueryRow(ctx, `SELECT password FROM `+schema+`.users WHERE email = 'a@example.com'`).Scan(&stored)
+	if !strings.HasPrefix(stored, "$2a$12$") {
+		t.Fatalf("hash %q is not bcrypt cost 12", stored)
+	}
+	if err := (Passwords{Pool: pool, Table: pw.Table, EmailColumn: "email", PasswordColumn: "password", Cost: 4}).Set(ctx, "a@example.com", "x"); err == nil {
+		t.Fatal("cost 4 accepted")
+	}
+	// An unknown user takes about as long as a wrong password (one bcrypt).
+	start := time.Now()
+	pw.Check(ctx, "a@example.com", "wrong")
+	known := time.Since(start)
+	start = time.Now()
+	pw.Check(ctx, "nobody@example.com", "wrong")
+	unknown := time.Since(start)
+	if unknown < known/3 {
+		t.Fatalf("unknown user answered in %v, a wrong password in %v", unknown, known)
+	}
 	if err := pw.Set(ctx, "nobody@example.com", "x"); err == nil {
 		t.Fatal("set on an unknown user")
 	}
@@ -106,6 +124,11 @@ func TestTokensAndPasswordsOnPostgres(t *testing.T) {
 	tok, err := tokens.Issue(ctx, "a@example.com")
 	if err != nil {
 		t.Fatal(err)
+	}
+	var inTable int
+	pool.QueryRow(ctx, `SELECT COUNT(*) FROM `+schema+`.tokens WHERE token = $1`, tok).Scan(&inTable)
+	if inTable != 0 {
+		t.Fatal("the raw token is stored")
 	}
 	if email, err := tokens.Consume(ctx, tok); err != nil || email != "a@example.com" {
 		t.Fatalf("consume: %q %v", email, err)

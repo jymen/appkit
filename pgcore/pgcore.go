@@ -82,12 +82,24 @@ func (db *DB) CreateSchema(ctx context.Context, schema string) (created bool, er
 }
 
 // DropSchema drops the schema and everything in it. A missing schema is not
-// an error.
+// an error. The name must pass ValidSchemaName, and public, information_schema
+// and pg_* are refused, so a wrong argument cannot take the database with it.
 func (db *DB) DropSchema(ctx context.Context, schema string) error {
+	if err := ValidSchemaName(schema); err != nil {
+		return err
+	}
+	if isSystemSchema(schema) {
+		return fmt.Errorf("pgcore: refusing to drop system schema %q", schema)
+	}
 	if _, err := db.Pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+QuoteIdent(schema)+" CASCADE"); err != nil {
 		return fmt.Errorf("pgcore: drop schema %q: %w", schema, err)
 	}
 	return nil
+}
+
+func isSystemSchema(schema string) bool {
+	lower := strings.ToLower(schema)
+	return lower == "public" || lower == "information_schema" || strings.HasPrefix(lower, "pg_")
 }
 
 // TableExists reports whether schema holds a base table named table
