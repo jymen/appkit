@@ -330,6 +330,95 @@ Nothing secret belongs here: credentials, keys and tokens live in each
 app's own files. `.gitignore` refuses `*.json`, `*.key` and `*.pem` outside
 `testdata/`, and the tests generate their keys at run time.
 
+## Independent Go modules
+
+These optional modules require Go 1.25 or later. Each has its own go.mod, tests
+and release tags. Install only the modules you use. Each example assumes the
+corresponding package import and runs inside a function.
+
+### [localapi](localapi) — authenticated loopback HTTP
+
+```sh
+go get github.com/jymen/appkit/localapi@v0.1.0
+```
+
+```go
+mux := http.NewServeMux()
+mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+    w.WriteHeader(http.StatusNoContent)
+})
+srv, err := localapi.New(8181, os.Getenv("SERVICE_TOKEN"), mux)
+if err != nil {
+    return err
+}
+return srv.ListenAndServe()
+```
+
+New binds the server address to 127.0.0.1 and configures HTTP timeouts.
+Use a random service token of at least 32 characters without whitespace.
+Clients send it as an Authorization bearer token. Missing or invalid tokens
+receive HTTP 401. Keep tokens out of logs and browsers. This helper is for
+local services and does not provide TLS or end-user authentication.
+
+### [atomicfile](atomicfile) — atomic file replacement
+
+```sh
+go get github.com/jymen/appkit/atomicfile@v0.1.0
+```
+
+```go
+return atomicfile.WriteFileAtomic("state.json", data, 0o600)
+```
+
+Create the parent directory first. The writer flushes a temporary sibling,
+sets the requested permissions and renames it over the destination. It does
+not lock concurrent writers or sync the parent directory.
+
+### [pgupgrade](pgupgrade) — transactional PostgreSQL upgrades
+
+```sh
+go get github.com/jymen/appkit/pgupgrade@v0.1.0
+```
+
+Given a pgcore.DB pointer named db, a context ctx and a trusted fs.FS named
+scripts rooted at your SQL directory (use fs.Sub for embedded directories):
+
+```go
+dir, err := pgupgrade.Directory(scripts)
+if err != nil {
+    return err
+}
+defer os.RemoveAll(dir)
+pending, err := pgupgrade.Pending(ctx, db, "public", dir)
+if err != nil {
+    return err
+}
+log.Printf("Pending migrations: %v", pending)
+return pgupgrade.Apply(ctx, db, "public", dir)
+```
+
+Use a flat directory of nonempty files such as 001_init.sql and 002_index.sql.
+Apply takes a transaction-scoped advisory lock, sets the schema search path
+and uses Appkit migrate to update the schema and db_upgrades together. Keep
+applied filenames immutable. Scripts must support transactions and leave
+transaction control to the caller. Pending is advisory and can report a
+script as pending on a history read error. Ready(ctx, db, schema, scripts)
+checks all filenames and returns a boolean and an error. RunTx is for callers
+that already own the transaction, lock and search path.
+
+### Testing and releasing the independent modules
+
+Run these checks from the repository root in addition to the root test suite:
+
+```sh
+go -C localapi test -vet=all ./...
+go -C atomicfile test -vet=all ./...
+go -C pgupgrade test -vet=all ./...
+```
+
+Use directory-prefixed Git tags such as localapi/v0.1.0, atomicfile/v0.1.0
+and pgupgrade/v0.1.0. The root module has its own release cycle.
+
 ## Roadmap
 
 Still in AbcMusicStudio, to come here once they are made generic:
