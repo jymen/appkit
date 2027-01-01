@@ -6,6 +6,7 @@ locks shared by several processes, and a job scheduler.
 
 ```
 go get github.com/jymen/appkit@latest
+go mod tidy    # pulls in the packages your code imports, and pgx with them
 ```
 
 Go 1.25 or later. Single dependency: [pgx v5](https://github.com/jackc/pgx).
