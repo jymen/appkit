@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/jackc/pgx/v5 v5.14.1
-	github.com/jymen/appkit v0.3.2
+	github.com/jymen/appkit v0.4.0
 )
 
 require (

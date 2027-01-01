@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jymen/appkit/locks"
 	"github.com/jymen/appkit/migrate"
 	"github.com/jymen/appkit/pgcore"
 )
@@ -44,12 +45,17 @@ func Pending(ctx context.Context, db *pgcore.DB, schema, dir string) ([]string, 
 	return migrate.Pending(db.Migrations(ctx, schema), dir)
 }
 
+// LockKey is the advisory lock Apply holds while it upgrades schema. Any
+// program that changes the schema's structure can take it with
+// locks.Advisory or locks.AdvisoryXact to wait for an upgrade in progress.
+func LockKey(schema string) string { return "appkit:migrate:" + schema }
+
 func Apply(ctx context.Context, db *pgcore.DB, schema, dir string) error {
 	if err := pgcore.ValidSchemaName(schema); err != nil {
 		return err
 	}
 	return db.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1)::bigint)", "godb:"+schema); err != nil {
+		if err := locks.AdvisoryXact(ctx, tx, LockKey(schema)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+pgcore.QuoteIdent(schema)); err != nil {

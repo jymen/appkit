@@ -386,7 +386,7 @@ not lock concurrent writers or sync the parent directory.
 ### [pgupgrade](pgupgrade) — transactional PostgreSQL upgrades
 
 ```sh
-go get github.com/jymen/appkit/pgupgrade@v0.1.0
+go get github.com/jymen/appkit/pgupgrade@v0.2.0
 ```
 
 Given a pgcore.DB pointer named db, a context ctx and a trusted fs.FS named
@@ -407,7 +407,9 @@ return pgupgrade.Apply(ctx, db, "public", dir)
 ```
 
 Use a flat directory of nonempty files such as 001_init.sql and 002_index.sql.
-Apply takes a transaction-scoped advisory lock, sets the schema search path
+Apply takes a transaction-scoped advisory lock on `pgupgrade.LockKey(schema)`
+(`appkit:migrate:<schema>`, through `locks.AdvisoryXact`, so any program
+holding that key with `locks.Advisory` makes Apply wait), sets the schema search path
 and uses Appkit migrate to update the schema and db_upgrades together. Keep
 applied filenames immutable. Scripts must support transactions and leave
 transaction control to the caller. Pending is advisory and can report a
