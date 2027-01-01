@@ -430,6 +430,40 @@ go -C pgupgrade test -vet=all ./...
 Use directory-prefixed Git tags such as localapi/v0.1.0, atomicfile/v0.1.0
 and pgupgrade/v0.1.0. The root module has its own release cycle.
 
+## Contributing a package
+
+appkit is shared by several Go applications. Any of them may add a package
+it has made generic; every application, AbcMusicStudio's backend included,
+is free to use any package here.
+
+- **Generic only.** No application's name, tables, paths, users or
+  business rules. Anything that differs between applications is a
+  parameter, an interface or a callback.
+- **No secrets.** Credentials, keys and tokens stay in each application's
+  own files; tests generate what they need.
+- **Reuse before adding.** Build on the packages already here (as
+  `pgupgrade` builds on `migrate` and `pgcore`) rather than writing a second
+  copy of the same thing.
+- **Documented here.** Each package gets a section in this README: what it
+  does, a short example, and what it guarantees or refuses.
+- **Tested.** `go test -race` passes. Tests that need Postgres skip
+  themselves unless `APPKIT_TEST_DATABASE_URL` is set, and clean up what
+  they create.
+- **Two shapes, pick one:**
+  - a package of the root module (`migrate`, `pgcore`…): released with the
+    root tag, `vX.Y.Z`;
+  - an independent module with its own `go.mod` (`atomicfile`, `localapi`,
+    `pgupgrade`): released with a tag carrying its folder,
+    `pgupgrade/vX.Y.Z`, so it can move at its own pace.
+- **Advisory locks go through `locks`** (`Advisory`, `AdvisoryXact`),
+  never a hash written by hand, with keys named
+  `<app or package>:<purpose>:<id>`: the same resource must hash to the
+  same lock in every package.
+- **Tags are never moved or deleted.** Applications pin them; a fix is a
+  new version.
+- **Breaking changes** bump the minor version while below `v1`, and say so
+  in the commit message.
+
 ## Roadmap
 
 Still in AbcMusicStudio, to come here once they are made generic:
