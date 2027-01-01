@@ -1,0 +1,9 @@
+# Never commit credentials: each app keeps its own in {home}/data.
+*.json
+!testdata/**/*.json
+*.key
+*.pem
+.rsakey
+.sessionkey
+go.work
+go.work.sum
