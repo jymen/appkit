@@ -172,7 +172,8 @@ ok, err := pw.Check(ctx, "alice@example.com", plain) // false for an unknown use
   against a fresh salt when the user is unknown, so neither the answer nor
   its timing tells which addresses have accounts.
 - A hash made at a lower cost still checks, and is rehashed at the
-  configured cost on that successful check. Until every such hash is gone,
+  configured cost on that successful check, only if it is still the hash
+  just checked (a password changed meanwhile is never overwritten). Until every such hash is gone,
   those accounts answer faster: rate-limit your login endpoint anyway.
 
 ### Tokens: one-shot links
@@ -239,9 +240,9 @@ defer unlock()
   `pg_advisory_lock(hashtextextended(key, 0))` on one connection until
   unlock. If the lock cannot be taken it returns the error, with the mutex
   released. `AdvisoryOrLocal` falls back to the mutex alone, with a log
-  line, only when the database cannot be connected to at all; any other
-  failure (the lock refused, a deadlock, a cancelled context, an exhausted
-  pool) is returned. Use it only when everything inside writes to that same
+  line, only on a definite network failure (connection refused, no route,
+  unknown host); anything the server answered, a timeout, a cancelled
+  context or an exhausted pool is returned. Use it only when everything inside writes to that same
   database, so it would fail the same way. Two programs serialize on the same key only
   if they spell it identically.
 - `File` takes an exclusive `flock` on `dir/.<key>.lock`, refusing a key

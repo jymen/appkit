@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"syscall"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -50,21 +52,38 @@ func Advisory(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string,
 // AdvisoryOrLocal is Advisory for work that may go on under this process's
 // mutex alone when the database cannot be reached at all, because everything
 // inside writes to that same database and would fail the same way
-// (abcgodb's billing lock). Only a failure to connect falls back, and is
-// logged; any other failure (the server refusing the lock, a deadlock, a
-// cancelled context, an exhausted pool) is returned, with nothing locked.
+// (abcgodb's billing lock). Only a definite network failure falls back, and
+// is logged: the connection refused, no route, an unknown host. Anything the
+// server answered (a refused login, a refused lock, a deadlock), a timeout,
+// a cancelled context or an exhausted pool is returned, with nothing locked.
 // Use Advisory unless that holds.
 func AdvisoryOrLocal(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string, log Logger) (unlock func(), err error) {
 	unlock, err = Advisory(ctx, pool, local, key, log)
 	if err == nil {
 		return unlock, nil
 	}
-	var connectErr *pgconn.ConnectError
-	if ctx.Err() != nil || !errors.As(err, &connectErr) {
+	if ctx.Err() != nil || !unreachable(err) {
 		return nil, err
 	}
 	if log != nil {
 		log.Errorf("%v; database unreachable, in-process lock only", err)
 	}
 	return local.Lock(key), nil
+}
+
+// unreachable reports a connection that failed before any server answered.
+func unreachable(err error) bool {
+	var connectErr *pgconn.ConnectError
+	if !errors.As(err, &connectErr) {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return false
+	}
+	var dnsErr *net.DNSError
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH) ||
+		(errors.As(err, &dnsErr) && dnsErr.IsNotFound)
 }

@@ -126,6 +126,17 @@ func TestAdvisoryFailsClosedAndOrLocalFallsBack(t *testing.T) {
 		t.Fatalf("unreachable database: %v, logged %v", err, log.lines)
 	}
 	unlock()
+	// The server answered (no such user or database): fail closed.
+	if url := os.Getenv("APPKIT_TEST_DATABASE_URL"); url != "" {
+		refusing, err := pgxpool.New(ctx, url+"&user=appkit_no_such_role")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer refusing.Close()
+		if unlock, err := AdvisoryOrLocal(ctx, refusing, &k, "billing:x", nil); err == nil || unlock != nil {
+			t.Fatal("a refused login fell back to the mutex")
+		}
+	}
 	cancelled, stop := context.WithCancel(context.Background())
 	stop()
 	if unlock, err := AdvisoryOrLocal(cancelled, pool, &k, "billing:x", nil); err == nil || unlock != nil {

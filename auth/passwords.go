@@ -88,8 +88,11 @@ func (p Passwords) Check(ctx context.Context, email, plain string) (bool, error)
 		return false, err
 	}
 	if stored != nil && hashCost(*stored) < cost {
-		// A failed rehash leaves the old hash, which still works.
-		_ = p.Set(ctx, email, plain)
+		// Only if the hash is still the one just checked: a password changed
+		// in between must not be overwritten with the old one. No row
+		// updated, or a failed update, leaves a hash that still works.
+		_, _ = p.Pool.Exec(ctx, `UPDATE `+table+` SET `+pwCol+` = crypt($2, gen_salt('bf', $3::int))
+			WHERE `+emailCol+` = $1 AND `+pwCol+` = $4`, email, plain, cost, *stored)
 	}
 	return true, nil
 }

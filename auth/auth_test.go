@@ -112,6 +112,9 @@ func TestTokensAndPasswordsOnPostgres(t *testing.T) {
 	if !strings.HasPrefix(stored, "$2a$12$") {
 		t.Fatalf("not rehashed: %q", stored)
 	}
+	if ok, _ := pw.Check(ctx, "a@example.com", "secret"); !ok {
+		t.Fatal("rehashed password no longer checks")
+	}
 	// An unknown user takes about as long as a wrong password (one bcrypt).
 	start := time.Now()
 	pw.Check(ctx, "a@example.com", "wrong")
