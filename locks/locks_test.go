@@ -2,12 +2,15 @@ package locks
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -157,3 +160,33 @@ func TestFileLockRefusesKeysThatLeaveTheDirectory(t *testing.T) {
 		t.Fatal("followed a symbolic link")
 	}
 }
+
+func TestDefiniteNeedsEveryAttemptRefused(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	timedOut := &net.OpError{Op: "dial", Net: "tcp", Err: timeoutErr{}}
+	unknownHost := &net.DNSError{Err: "no such host", Name: "db.invalid", IsNotFound: true}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"refused", fmt.Errorf("connect: %w", refused), true},
+		{"unknown host", fmt.Errorf("connect: %w", unknownHost), true},
+		{"timed out", fmt.Errorf("connect: %w", timedOut), false},
+		{"both hosts refused", errors.Join(refused, refused), true},
+		{"one refused, one timed out", fmt.Errorf("connect: %w", errors.Join(refused, timedOut)), false},
+		{"unrecognised", errors.New("tls: handshake failure"), false},
+		{"context", context.DeadlineExceeded, false},
+	}
+	for _, c := range cases {
+		if got := definite(c.err); got != c.want {
+			t.Errorf("%s: definite = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "i/o timeout" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }

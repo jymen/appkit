@@ -240,8 +240,9 @@ defer unlock()
   `pg_advisory_lock(hashtextextended(key, 0))` on one connection until
   unlock. If the lock cannot be taken it returns the error, with the mutex
   released. `AdvisoryOrLocal` falls back to the mutex alone, with a log
-  line, only on a definite network failure (connection refused, no route,
-  unknown host); anything the server answered, a timeout, a cancelled
+  line, only when every connection attempt (one per host in the
+  connection string) failed definitely: connection refused, no route,
+  unknown host. Anything the server answered, a timeout, a cancelled
   context or an exhausted pool is returned. Use it only when everything inside writes to that same
   database, so it would fail the same way. Two programs serialize on the same key only
   if they spell it identically.

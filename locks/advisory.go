@@ -71,7 +71,10 @@ func AdvisoryOrLocal(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key 
 	return local.Lock(key), nil
 }
 
-// unreachable reports a connection that failed before any server answered.
+// unreachable reports a connection that failed before any server answered:
+// every attempt (a connection string may name several hosts) ended in a
+// definite network failure. Anything else, a timeout included, is not
+// proof that no other process holds or could take the lock.
 func unreachable(err error) bool {
 	var connectErr *pgconn.ConnectError
 	if !errors.As(err, &connectErr) {
@@ -81,9 +84,36 @@ func unreachable(err error) bool {
 	if errors.As(err, &pgErr) {
 		return false
 	}
-	var dnsErr *net.DNSError
-	return errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.EHOSTUNREACH) ||
-		errors.Is(err, syscall.ENETUNREACH) ||
-		(errors.As(err, &dnsErr) && dnsErr.IsNotFound)
+	return definite(err)
+}
+
+// definite walks the error tree: a joined error is definite only if each of
+// its parts is, and a chain only if it reaches a refused connection, an
+// unreachable host or network, or an unknown host name.
+func definite(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errno, ok := err.(syscall.Errno); ok {
+		return errno == syscall.ECONNREFUSED || errno == syscall.EHOSTUNREACH || errno == syscall.ENETUNREACH
+	}
+	if dnsErr, ok := err.(*net.DNSError); ok {
+		return dnsErr.IsNotFound && !dnsErr.IsTimeout
+	}
+	if timeout, ok := err.(interface{ Timeout() bool }); ok && timeout.Timeout() {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := joined.Unwrap()
+		if len(parts) == 0 {
+			return false
+		}
+		for _, part := range parts {
+			if !definite(part) {
+				return false
+			}
+		}
+		return true
+	}
+	return definite(errors.Unwrap(err))
 }
