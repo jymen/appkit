@@ -2,7 +2,8 @@
 //
 // Every schema holds a db_upgrades table listing the files already applied,
 // by base name. Run applies the others in name order (number them: 001_,
-// 002_…), replacing %SCHEMA% in each file with the schema's name. Pending
+// 002_…), replacing %SCHEMA% in each file with the schema's name
+// ("%SCHEMA%".table for a table, '%SCHEMA%' as a string). Pending
 // lists them without applying anything: a second process sharing the
 // database (a "secondary") uses it to refuse to start on a schema the
 // primary has not upgraded yet.
@@ -18,6 +19,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/jymen/appkit/internal/ident"
 )
 
 // DB is what the runner needs from a database, for one schema.
@@ -117,19 +120,16 @@ func Pending(db DB, dir string) ([]string, error) {
 	return pending, nil
 }
 
-// checkSchema refuses a schema name that %SCHEMA% could not hold safely:
-// %SCHEMA% is replaced as is, inside the files' own quotes, so a quote,
-// a backslash, NUL or a control character could end the identifier early.
-// 63 bytes is Postgres's limit; a longer name would be truncated into
-// another schema's.
+// checkSchema accepts the schema names pgcore.ValidSchemaName accepts, minus
+// "--". %SCHEMA% is replaced as is, inside "…", '…' or nothing: with no
+// quote, backslash, space, ';', '/', '*' or "--", a name cannot end a quoted
+// string, start a comment or add a statement wherever it lands.
 func checkSchema(schema string) error {
-	if schema == "" || len(schema) > 63 {
-		return fmt.Errorf("migrate: schema name %q is empty or longer than 63 bytes", schema)
+	if err := ident.ValidSchemaName(schema); err != nil {
+		return fmt.Errorf("migrate: %w", err)
 	}
-	for _, r := range schema {
-		if r < 0x20 || r == 0x7f || r == '"' || r == '\'' || r == '\\' || r == ';' {
-			return fmt.Errorf("migrate: schema name %q contains %q", schema, r)
-		}
+	if strings.Contains(schema, "--") {
+		return fmt.Errorf("migrate: schema name %q contains \"--\"", schema)
 	}
 	return nil
 }

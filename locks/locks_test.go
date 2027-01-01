@@ -121,11 +121,16 @@ func TestAdvisoryFailsClosedAndOrLocalFallsBack(t *testing.T) {
 	// The mutex was released on failure.
 	k.Lock("billing:x")()
 	log := &recorder{}
-	unlock := AdvisoryOrLocal(ctx, pool, &k, "billing:x", log)
-	if len(log.lines) != 1 || !strings.Contains(log.lines[0], "in-process lock only") {
-		t.Fatalf("logged %v", log.lines)
+	unlock, err := AdvisoryOrLocal(ctx, pool, &k, "billing:x", log)
+	if err != nil || len(log.lines) != 1 || !strings.Contains(log.lines[0], "in-process lock only") {
+		t.Fatalf("unreachable database: %v, logged %v", err, log.lines)
 	}
 	unlock()
+	cancelled, stop := context.WithCancel(context.Background())
+	stop()
+	if unlock, err := AdvisoryOrLocal(cancelled, pool, &k, "billing:x", nil); err == nil || unlock != nil {
+		t.Fatal("a cancelled context fell back to the mutex")
+	}
 }
 
 func TestFileLockRefusesKeysThatLeaveTheDirectory(t *testing.T) {

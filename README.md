@@ -41,7 +41,8 @@ migrations/
 ```
 
 `%SCHEMA%` in a file is replaced by the schema's name, so one set of files
-serves many schemas (one per tenant, for example):
+serves many schemas (one per tenant, for example). Write `"%SCHEMA%".table`
+for a table and `'%SCHEMA%'` where a string is expected:
 
 ```sql
 -- 002_add_name.sql
@@ -63,8 +64,9 @@ res, err := migrate.Run(db.Migrations(ctx, "public"), "migrations", logger)
 - Run stops at the first failing file. The files before it stay applied and
   recorded; fix the file and run again.
 - The schema name is pasted into the files as is, so `Run` and `Pending`
-  refuse a name holding a quote, a backslash, `;`, a control character, or
-  more than 63 bytes.
+  accept only what `pgcore.ValidSchemaName` accepts (letters, digits,
+  `. _ - + @`, at most 63 bytes), minus `--`: such a name cannot end a
+  quoted string, start a comment or add a statement wherever it lands.
 - Write files that can run twice (`IF NOT EXISTS`): a crash between applying
   a file and recording it will run it again.
 
@@ -166,9 +168,12 @@ ok, err := pw.Check(ctx, "alice@example.com", plain) // false for an unknown use
 - `Set` uses bcrypt cost 12 (`auth.DefaultCost`; set `Cost` for another, 10
   at least). pgcrypto's own default, 6, is too cheap. Hashes made at any
   cost still check.
-- `Check` always runs one bcrypt computation, against a dummy hash when the
-  user is unknown, so neither the answer nor its timing tells which
-  addresses have accounts.
+- `Check` always runs one bcrypt computation at the configured cost,
+  against a fresh salt when the user is unknown, so neither the answer nor
+  its timing tells which addresses have accounts.
+- A hash made at a lower cost still checks, and is rehashed at the
+  configured cost on that successful check. Until every such hash is gone,
+  those accounts answer faster: rate-limit your login endpoint anyway.
 
 ### Tokens: one-shot links
 
@@ -233,9 +238,11 @@ defer unlock()
   each hold a pooled connection, then
   `pg_advisory_lock(hashtextextended(key, 0))` on one connection until
   unlock. If the lock cannot be taken it returns the error, with the mutex
-  released. `AdvisoryOrLocal` instead logs and carries on under the mutex
-  alone: use it only when everything inside writes to that same database,
-  so it would fail the same way. Two programs serialize on the same key only
+  released. `AdvisoryOrLocal` falls back to the mutex alone, with a log
+  line, only when the database cannot be connected to at all; any other
+  failure (the lock refused, a deadlock, a cancelled context, an exhausted
+  pool) is returned. Use it only when everything inside writes to that same
+  database, so it would fail the same way. Two programs serialize on the same key only
   if they spell it identically.
 - `File` takes an exclusive `flock` on `dir/.<key>.lock`, refusing a key
   that is empty, `.`, `..`, or holds `/` or NUL, and never following a

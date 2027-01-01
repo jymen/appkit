@@ -61,8 +61,8 @@ func writeFiles(t *testing.T, files map[string]string) string {
 
 func TestRunAppliesInNameOrderAndReplacesSchema(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
-		"002_b.sql": "ALTER TABLE %SCHEMA%.t ADD COLUMN b int;",
-		"001_a.sql": "CREATE TABLE %SCHEMA%.t (a int);",
+		"002_b.sql": `ALTER TABLE "%SCHEMA%".t ADD COLUMN b int;`,
+		"001_a.sql": `CREATE TABLE "%SCHEMA%".t (a int);`,
 		"notes.txt": "not sql",
 		"010_c.sql": "SELECT 1;",
 	})
@@ -74,7 +74,7 @@ func TestRunAppliesInNameOrderAndReplacesSchema(t *testing.T) {
 	if strings.Join(result.Applied, ",") != "001_a.sql,002_b.sql,010_c.sql" {
 		t.Fatalf("applied %v", result.Applied)
 	}
-	if !strings.Contains(db.execs[1], "CREATE TABLE user@example.com.t") {
+	if !strings.Contains(db.execs[1], `CREATE TABLE "user@example.com".t`) {
 		t.Fatalf("schema not replaced: %q", db.execs[1])
 	}
 }
@@ -155,7 +155,7 @@ func TestFileNamesAreQuotedAndUnsafeSchemasRefused(t *testing.T) {
 	if !strings.Contains(last, `"a@example.com".db_upgrades`) || !strings.Contains(last, `'001_it''s.sql'`) {
 		t.Fatalf("not quoted: %s", last)
 	}
-	for _, bad := range []string{"", `we"ird`, "x'y", "a;b", "a\\b", "a\nb", strings.Repeat("s", 64)} {
+	for _, bad := range []string{"", `we"ird`, "x'y", "a;b", "a\\b", "a\nb", "a b", "é", "a--b", strings.Repeat("s", 64)} {
 		if _, err := Run(newFakeDB(bad), dir, nil); err == nil {
 			t.Errorf("Run accepted schema %q", bad)
 		}

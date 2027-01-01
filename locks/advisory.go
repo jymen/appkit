@@ -2,8 +2,10 @@ package locks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -46,16 +48,23 @@ func Advisory(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string,
 }
 
 // AdvisoryOrLocal is Advisory for work that may go on under this process's
-// mutex alone when the database cannot be reached, because everything inside
-// writes to that same database and would fail the same way (abcgodb's billing
-// lock). The failure is logged. Use Advisory unless that holds.
-func AdvisoryOrLocal(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string, log Logger) (unlock func()) {
-	unlock, err := Advisory(ctx, pool, local, key, log)
+// mutex alone when the database cannot be reached at all, because everything
+// inside writes to that same database and would fail the same way
+// (abcgodb's billing lock). Only a failure to connect falls back, and is
+// logged; any other failure (the server refusing the lock, a deadlock, a
+// cancelled context, an exhausted pool) is returned, with nothing locked.
+// Use Advisory unless that holds.
+func AdvisoryOrLocal(ctx context.Context, pool *pgxpool.Pool, local *Keyed, key string, log Logger) (unlock func(), err error) {
+	unlock, err = Advisory(ctx, pool, local, key, log)
 	if err == nil {
-		return unlock
+		return unlock, nil
+	}
+	var connectErr *pgconn.ConnectError
+	if ctx.Err() != nil || !errors.As(err, &connectErr) {
+		return nil, err
 	}
 	if log != nil {
-		log.Errorf("%v; in-process lock only", err)
+		log.Errorf("%v; database unreachable, in-process lock only", err)
 	}
-	return local.Lock(key)
+	return local.Lock(key), nil
 }

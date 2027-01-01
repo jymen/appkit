@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -13,11 +14,6 @@ const DefaultCost = 12
 
 // MinCost is the lowest cost Set accepts.
 const MinCost = 10
-
-// dummyHash is a bcrypt hash of a random string, cost 12, checked against
-// when the user does not exist, so that answer takes as long as a wrong
-// password and the timing does not tell which addresses have accounts.
-const dummyHash = "$2a$12$ae8VfYgJzgeUVHPVLl.I.u5QHnQzoB5Vm/LhCn3AC9hlRNVFgG.ry"
 
 // Passwords checks and sets bcrypt passwords kept in a users table, hashed by
 // Postgres itself (pgcrypto: CREATE EXTENSION IF NOT EXISTS pgcrypto).
@@ -36,12 +32,9 @@ func (p Passwords) names() (table, email, password string) {
 // Set stores a new bcrypt hash of plain for email. An unknown email is an
 // error.
 func (p Passwords) Set(ctx context.Context, email, plain string) error {
-	cost := p.Cost
-	if cost == 0 {
-		cost = DefaultCost
-	}
-	if cost < MinCost || cost > 31 {
-		return fmt.Errorf("auth: bcrypt cost %d outside %d..31", cost, MinCost)
+	cost, err := p.cost()
+	if err != nil {
+		return err
 	}
 	table, emailCol, pwCol := p.names()
 	tag, err := p.Pool.Exec(ctx, `UPDATE `+table+` SET `+pwCol+` = crypt($2, gen_salt('bf', $3::int)) WHERE `+emailCol+` = $1`,
@@ -55,19 +48,60 @@ func (p Passwords) Set(ctx context.Context, email, plain string) error {
 	return nil
 }
 
+func (p Passwords) cost() (int, error) {
+	cost := p.Cost
+	if cost == 0 {
+		cost = DefaultCost
+	}
+	if cost < MinCost || cost > 31 {
+		return 0, fmt.Errorf("auth: bcrypt cost %d outside %d..31", cost, MinCost)
+	}
+	return cost, nil
+}
+
 // Check reports whether plain is email's password. An unknown email, or a
 // user with no password, is false and not an error, and costs one bcrypt
-// computation like any other answer, so neither the result nor its timing
-// tells whether the account exists. Hashes made at another cost still check.
+// computation at the configured cost, checked against a fresh salt, so
+// neither the result nor its timing tells whether the account exists.
+//
+// A stored hash made at a lower cost than the configured one (an older
+// pgcrypto default, say) still checks, and is rehashed at the configured
+// cost on that successful check, so old cheap hashes disappear as users
+// log in. Until they have, such an account answers faster than an unknown
+// one: rate-limit logins.
 func (p Passwords) Check(ctx context.Context, email, plain string) (bool, error) {
+	cost, err := p.cost()
+	if err != nil {
+		return false, err
+	}
 	table, emailCol, pwCol := p.names()
 	var ok bool
-	// The stored hash, or the dummy one, goes through crypt either way; found
-	// alone decides the answer.
-	err := p.Pool.QueryRow(ctx, `SELECT (h.hash = crypt($2, h.hash)) AND h.found FROM (
-			SELECT COALESCE(u.hash, $3) AS hash, u.hash IS NOT NULL AS found
+	var stored *string
+	// The stored hash, or a fresh salt at the configured cost, goes through
+	// crypt either way; found alone decides the answer.
+	err = p.Pool.QueryRow(ctx, `SELECT (h.hash = crypt($2, h.hash)) AND h.found, CASE WHEN h.found THEN h.hash END FROM (
+			SELECT COALESCE(u.hash, gen_salt('bf', $3::int)) AS hash, u.hash IS NOT NULL AS found
 			FROM (SELECT 1) one
 			LEFT JOIN (SELECT `+pwCol+` AS hash FROM `+table+` WHERE `+emailCol+` = $1 AND `+pwCol+` IS NOT NULL LIMIT 1) u ON true
-		) h`, email, plain, dummyHash).Scan(&ok)
-	return ok, err
+		) h`, email, plain, cost).Scan(&ok, &stored)
+	if err != nil || !ok {
+		return false, err
+	}
+	if stored != nil && hashCost(*stored) < cost {
+		// A failed rehash leaves the old hash, which still works.
+		_ = p.Set(ctx, email, plain)
+	}
+	return true, nil
+}
+
+// hashCost reads the cost of a bcrypt hash ($2a$12$…), 0 if unreadable.
+func hashCost(hash string) int {
+	if len(hash) < 7 || hash[0] != '$' || hash[3] != '$' || hash[6] != '$' {
+		return 0
+	}
+	cost, err := strconv.Atoi(hash[4:6])
+	if err != nil {
+		return 0
+	}
+	return cost
 }

@@ -103,6 +103,15 @@ func TestTokensAndPasswordsOnPostgres(t *testing.T) {
 	if err := (Passwords{Pool: pool, Table: pw.Table, EmailColumn: "email", PasswordColumn: "password", Cost: 4}).Set(ctx, "a@example.com", "x"); err == nil {
 		t.Fatal("cost 4 accepted")
 	}
+	// A legacy cost-6 hash (pgcrypto's default) checks, then is rehashed.
+	pool.Exec(ctx, `UPDATE `+schema+`.users SET password = crypt('secret', gen_salt('bf')) WHERE email = 'a@example.com'`)
+	if ok, err := pw.Check(ctx, "a@example.com", "secret"); err != nil || !ok {
+		t.Fatalf("legacy hash: %v %v", ok, err)
+	}
+	pool.QueryRow(ctx, `SELECT password FROM `+schema+`.users WHERE email = 'a@example.com'`).Scan(&stored)
+	if !strings.HasPrefix(stored, "$2a$12$") {
+		t.Fatalf("not rehashed: %q", stored)
+	}
 	// An unknown user takes about as long as a wrong password (one bcrypt).
 	start := time.Now()
 	pw.Check(ctx, "a@example.com", "wrong")
