@@ -7,6 +7,7 @@ import (
 	"net"
 	"syscall"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -116,4 +117,21 @@ func definite(err error) bool {
 		return true
 	}
 	return definite(errors.Unwrap(err))
+}
+
+// AdvisoryXact takes the key's advisory lock inside tx, held until tx
+// commits or rolls back (pg_advisory_xact_lock). It hashes the key exactly
+// as Advisory does, so the two exclude each other on the same key: a
+// session lock taken with Advisory and a transaction lock taken here on one
+// key never both hold at once.
+//
+// Name keys <app or package>:<purpose>:<id> (for example
+// "appkit:migrate:alice@example.com"), so that two programs meaning the
+// same resource spell it the same way, and two meaning different ones
+// cannot collide by accident.
+func AdvisoryXact(ctx context.Context, tx pgx.Tx, key string) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key); err != nil {
+		return fmt.Errorf("locks: advisory transaction lock %q: %w", key, err)
+	}
+	return nil
 }

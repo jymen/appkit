@@ -252,6 +252,15 @@ defer unlock()
   never deleted, since deleting a file another process is holding or
   waiting on would let both of them in. Keep it outside anything the locked
   work may delete.
+- `AdvisoryXact(ctx, tx, key)` takes the same lock inside a transaction,
+  released at commit or rollback. It hashes the key exactly as `Advisory`
+  does, so the two exclude each other on one key. Never hash a key yourself
+  (`hashtext` gives a different number, and the locks stop excluding each
+  other): go through these functions.
+- Name keys `<app or package>:<purpose>:<id>`, for example
+  `appkit:migrate:alice@example.com` or `myapp:billing:alice@example.com`:
+  the same resource always gets the same name, and two apps cannot collide
+  by accident.
 - `Keyed` never forgets a key: use it for accounts or schemas, not for
   unbounded keys.
 

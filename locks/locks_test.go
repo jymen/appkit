@@ -190,3 +190,49 @@ type timeoutErr struct{}
 func (timeoutErr) Error() string   { return "i/o timeout" }
 func (timeoutErr) Timeout() bool   { return true }
 func (timeoutErr) Temporary() bool { return true }
+
+// Needs a database: APPKIT_TEST_DATABASE_URL=postgres://… go test ./locks/
+func TestAdvisoryXactSharesKeysWithAdvisory(t *testing.T) {
+	url := os.Getenv("APPKIT_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("APPKIT_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	key := "appkit:test:xact@example.com"
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AdvisoryXact(ctx, tx, key); err != nil {
+		t.Fatal(err)
+	}
+	// While the transaction holds it, Advisory on the same key must wait.
+	var k Keyed
+	waitCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if unlock, err := Advisory(waitCtx, pool, &k, key, nil); err == nil {
+		unlock()
+		t.Fatal("Advisory took a key held by AdvisoryXact")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Committed: the lock is gone.
+	unlock, err := Advisory(ctx, pool, &k, key, nil)
+	if err != nil {
+		t.Fatalf("not released at commit: %v", err)
+	}
+	// And the reverse: a transaction cannot take what Advisory holds.
+	other, _ := pool.Begin(ctx)
+	var got bool
+	if err := other.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))", key).Scan(&got); err != nil || got {
+		t.Fatalf("transaction took a key held by Advisory: %v %v", got, err)
+	}
+	other.Rollback(ctx)
+	unlock()
+}
