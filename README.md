@@ -345,6 +345,42 @@ These optional modules require Go 1.25 or later. Each has its own go.mod, tests
 and release tags. Install only the modules you use. Each example assumes the
 corresponding package import and runs inside a function.
 
+### [agentrunner](agentrunner) — one-shot Codex CLI execution
+
+Install with `go get github.com/jymen/appkit/agentrunner@v0.1.0`.
+Share one runner per concurrency slot. A scheduler job can call Run with
+its own context. Scheduling, retries and cross-process locks stay outside.
+
+```go
+runner := &agentrunner.Runner{Timeout: 90 * time.Second}
+result, err := runner.Run(ctx, agentrunner.Request{
+    Instructions: "Summarize the supplied text.",
+    Task: text,
+    Schema: json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"],"additionalProperties":false}`),
+})
+if err != nil {
+    return err
+}
+return json.Unmarshal(result.Message, &summary)
+```
+
+Requires an authenticated Codex CLI (tested with 0.180.0). The default
+executable is codex on PATH. Set Executable to a trusted absolute path
+for services. The default timeout is two minutes. Concurrent calls on the
+same instance return ErrBusy. Cancellation targets the CLI process.
+
+Instructions are trusted prompt text, not a named subagent. Runs use an
+ephemeral read-only CLI session in a temporary directory, passing only
+HOME, PATH and a private TMPDIR. This is not filesystem isolation. Use a
+dedicated account for unattended jobs. No raw event log or stderr is
+returned. LiveSearch defaults to false. Enabling it requires a completed
+web search event (ErrNoSearch otherwise). Check evidence independently.
+
+The CLI receives the JSON schema. The runner checks JSON object syntax,
+not schema conformance. Validate domain fields before use. Limits are
+8 MiB of CLI events and 1 MiB of final JSON. Invalid output returns
+ErrOutput. Live execution can consume account quota. Tests use a fake CLI.
+
 ### [localapi](localapi) — authenticated loopback HTTP
 
 ```sh
@@ -422,6 +458,7 @@ that already own the transaction, lock and search path.
 Run these checks from the repository root in addition to the root test suite:
 
 ```sh
+go -C agentrunner test -race -vet=all ./...
 go -C localapi test -vet=all ./...
 go -C atomicfile test -vet=all ./...
 go -C pgupgrade test -vet=all ./...
